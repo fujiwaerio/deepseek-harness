@@ -273,11 +273,9 @@ describe('Chat inject API', () => {
     ])
     injected.forkAt(17)
     expect(track).toHaveBeenLastCalledWith('branch_session_click', { session_id: ROOT, parent_session_id: ROOT, parent_message_id: 'reply', click_position: 'footer' })
+    expect(b.openSession.mock.calls).toEqual([[ROOT], [ROOT]])
     forkCreated.mockRestore()
     injected.forkAt(17)
-    await vi.waitFor(() => {
-      expect(b.openSession).toHaveBeenCalledWith(ROOT)
-    })
     expect(b.runtime.sessions.calls).toContainEqual({
       method: 'fork', args: [{ sessionId: ROOT, atSeq: 17, increaseTitle: true, onCreated: expect.any(Function) as (childId: SessionId) => void }],
     })
@@ -289,7 +287,27 @@ describe('Chat inject API', () => {
         sessionId: ROOT, atSeq: 18, increaseTitle: true, onCreated: expect.any(Function) as (childId: SessionId) => void,
       })
     })
+    expect(b.openSession.mock.calls).toEqual([[ROOT], [ROOT]])
     await b.runtime.dispose()
+  })
+
+  it('opens a committed footer fork while its automatic title is still pending', async () => {
+    const b = await bench()
+    const child = 'forked-child' as SessionId
+    const titlePending = Promise.withResolvers<SessionId>()
+    vi.spyOn(b.runtime.sessions, 'fork').mockImplementationOnce((input) => {
+      input.onCreated?.(child)
+      return titlePending.promise
+    })
+
+    try {
+      b.chatViewApi(b.rootReference).injected.forkAt(17)
+      expect(b.openSession).toHaveBeenCalledExactlyOnceWith(child)
+    } finally {
+      titlePending.resolve(child)
+      await titlePending.promise
+      await b.runtime.dispose()
+    }
   })
 
   it('addresses file paths under the Session\'s scope and opens them in the right Sidebar', async () => {

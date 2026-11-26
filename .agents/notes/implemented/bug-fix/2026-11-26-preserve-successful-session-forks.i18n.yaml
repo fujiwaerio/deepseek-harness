@@ -1,0 +1,22 @@
+# Bilingual-pair consistency record for 2026-11-26-preserve-successful-session-forks.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/bug-fix/2026-11-26-preserve-successful-session-forks.md
+/agent-note-preserve-successful-session-forks:
+  en: 2dd6dadea781faa7
+  zh: d6e7b2e63bef72ed
+/agent-note-preserve-successful-session-forks/problem:
+  en: 2ba3e16047d32ff9
+  zh: 3f97cb87d6161605
+/agent-note-preserve-successful-session-forks/decision:
+  en: cc5ec300ad25c501
+  zh: cc5dbc1431901495
+/agent-note-preserve-successful-session-forks/alternatives-considered:
+  en: 2ef2bc2cd285d713
+  zh: 4ce70d541f20d2de
+/agent-note-preserve-successful-session-forks/testing:
+  en: 278d9389a9b6c1ea
+  zh: 9874a9573656faca
+/agent-note-preserve-successful-session-forks/consequences:
+  en: 6dc02dd9165404ac
+  zh: b749b9803314ba10

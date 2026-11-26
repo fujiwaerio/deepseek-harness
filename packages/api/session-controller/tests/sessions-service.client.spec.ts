@@ -1032,23 +1032,39 @@ describe('fork', () => {
     expect(b.mock.remote.session.rename).not.toHaveBeenCalled()
   })
 
-  it('rejects child rename failure while preserving its catalog row without retaining the child', async ({ bench }) => {
+  it('returns the published child when its automatic title is refused', async ({ bench, onTestFinished }) => {
     const b = bench()
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    onTestFinished(() => { warning.mockRestore() })
     b.svc.handleControlFrame({
       type: 'projection', sessionId: sid('source'), changes: [{ key: 'title', val: 'Roadmap' }], seq: 2,
     })
     await feedList(b, [{ id: 'source' }])
     b.mock.remote.session.fork.mockResolvedValue(ok({ sessionId: sid('child') }))
-    b.mock.remote.session.rename.mockResolvedValue(err(new RemoteError('session/title-invalid', 'rejected', { sessionId: sid('child') })))
+    const renameError = new RemoteError('session/title-invalid', 'rejected', { sessionId: sid('child') })
+    b.mock.remote.session.rename.mockResolvedValue(err(renameError))
 
     const onCreated = vi.fn()
-    await expect(b.svc.fork({ sessionId: sid('source'), increaseTitle: true, onCreated }))
-      .rejects.toThrow('fork child rename failed: session/title-invalid: rejected')
+    await expect(b.svc.fork({ sessionId: sid('source'), increaseTitle: true, onCreated })).resolves.toBe('child')
     expect(onCreated).toHaveBeenCalledExactlyOnceWith('child')
+    expect(warning).toHaveBeenCalledWith('fork child rename failed:', renameError)
     expect(b.svc.list.getSnapshot().byId[sid('child')]).toBeDefined()
     expect(b.svc.binding(sid('child'))).toBeUndefined()
     expect(b.svc.retainInfo(sid('child')).getSnapshot().referenceCount).toBe(0)
     expect(b.mock.log.requests(FOLLOW)).toHaveLength(0)
+  })
+
+  it('keeps a successful fork when its creation callback throws', async ({ bench, onTestFinished }) => {
+    const b = bench()
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    onTestFinished(() => { warning.mockRestore() })
+    b.mock.remote.session.fork.mockResolvedValue(ok({ sessionId: sid('child') }))
+    const error = new Error('callback failed')
+    const onCreated = vi.fn(() => { throw error })
+
+    await expect(b.svc.fork({ sessionId: sid('source'), onCreated })).resolves.toBe('child')
+    expect(onCreated).toHaveBeenCalledExactlyOnceWith('child')
+    expect(warning).toHaveBeenCalledWith('fork child creation callback failed:', error)
   })
 })
 

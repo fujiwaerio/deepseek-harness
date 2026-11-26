@@ -454,11 +454,12 @@ export class ClientSessions implements ISessions {
    * @param opts - source session id, the optional exact inclusive boundary
    *   seq (a real event seq the caller already knows; a cut inside an open
    *   turn is balanced Host-side with synthetic closers, and omission selects
-   *   the latest completed-turn prefix), and whether to increment an
-   *   inherited durable title before resolving, plus permission to start source migration.
-   * @returns the child session id.
-   * @throws {SessionForkError} with the source id.
-   * @throws {Error} when a requested child-title rename fails after creation.
+   *   the latest completed-turn prefix), a synchronous callback once the Host
+   *   has created the child, the optional inherited-title increment, and
+   *   permission to start source migration.
+   * @returns the child session id after attempting any requested title increment.
+   *   Callback and title failures are logged and preserve the successful result.
+   * @throws {SessionForkError} with the source id when the Host fork fails.
    */
   async fork(opts: {
     sessionId: SessionId
@@ -478,10 +479,18 @@ export class ClientSessions implements ISessions {
     if (!result.ok) throw new SessionForkError(result.error, opts.sessionId)
     this.projectList()
     const childId = result.value.sessionId
-    opts.onCreated?.(childId)
+    try {
+      opts.onCreated?.(childId)
+    } catch (error: unknown) {
+      console.warn('fork child creation callback failed:', error)
+    }
     if (sourceTitle !== undefined) {
-      const renamed = await this.manager.rename(childId, increasedForkTitle(sourceTitle))
-      if (!renamed.ok) throw new Error(`fork child rename failed: ${renamed.error.code}: ${renamed.error.message}`)
+      try {
+        const renamed = await this.manager.rename(childId, increasedForkTitle(sourceTitle))
+        if (!renamed.ok) console.warn('fork child rename failed:', renamed.error)
+      } catch (error: unknown) {
+        console.warn('fork child rename failed:', error)
+      }
     }
     return childId
   }
