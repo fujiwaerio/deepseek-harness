@@ -315,6 +315,30 @@ export function eventLines(events: readonly SessionEvent[]): string {
 }
 
 /**
+ * Serialize complete current event rows as bounded JSONL byte chunks.
+ * @param events - the events to serialize, in log order.
+ * @param maxCodeUnits - maximum text code units grouped into one chunk.
+ * @returns chunks ending after complete event rows, each with a trailing newline.
+ * A single row longer than the limit remains intact in its own chunk.
+ */
+export function* eventLineChunks(events: readonly SessionEvent[], maxCodeUnits: number): Generator<Buffer> {
+  let lines: string[] = []
+  let codeUnits = 0
+  for (const event of events) {
+    const line = eventLine(event)
+    const nextCodeUnits = line.length + 1
+    if (lines.length > 0 && codeUnits + nextCodeUnits > maxCodeUnits) {
+      yield Buffer.from(`${lines.join('\n')}\n`)
+      lines = []
+      codeUnits = 0
+    }
+    lines.push(line)
+    codeUnits += line.length + 1
+  }
+  if (lines.length > 0) yield Buffer.from(`${lines.join('\n')}\n`)
+}
+
+/**
  * Serialize one current event as one JSONL record without its trailing newline.
  * @param event - current event to encode.
  * @returns one physical JSON record.

@@ -1,0 +1,22 @@
+# Bilingual-pair consistency record for 2026-11-26-bounded-first-write-jsonl-materialization.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/bug-fix/2026-11-26-bounded-first-write-jsonl-materialization.md
+/agent-note-bounded-first-write-jsonl-materialization:
+  en: 19db131fc7d3f789
+  zh: 3f103d069b8889b4
+/agent-note-bounded-first-write-jsonl-materialization/problem:
+  en: 9a84620dbde4b0d6
+  zh: 1ee7ad8ceacfb8d8
+/agent-note-bounded-first-write-jsonl-materialization/decision:
+  en: ef93a9dcdf7ff31e
+  zh: 879b5240aea80a1c
+/agent-note-bounded-first-write-jsonl-materialization/alternatives-considered:
+  en: 8120ca16aa5aa4dd
+  zh: 7c54aa600c8dd377
+/agent-note-bounded-first-write-jsonl-materialization/testing:
+  en: 29c147e60c1dbe31
+  zh: 8abd432113d77880
+/agent-note-bounded-first-write-jsonl-materialization/consequences:
+  en: 66312078d01ad318
+  zh: 15d03b1de9f015c1

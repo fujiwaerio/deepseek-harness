@@ -14,7 +14,7 @@ import {
   sessionFormatCatalog,
 } from '@deepseek-ai/dsh-session-format-catalog'
 import { readdirSync, type Dirent } from 'node:fs'
-import { open, mkdir, readdir, realpath, link, rm, stat, truncate } from 'node:fs/promises'
+import { open, mkdir, readdir, realpath, link, rm, stat, truncate, type FileHandle } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { scheduler } from 'node:timers/promises'
@@ -37,7 +37,7 @@ import { SessionWriteLease } from './lease.ts'
 import { SESSION_FORMAT_VERSION, SessionId as makeSessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionId, SessionHeader, SessionLogOffset as SessionLogOffsetType } from '@deepseek-ai/dsh-session'
 import {
-  assertNoRetiredHeaderFields, encodeSegment, eventLines, generationLogFilename, generationLogPath, logPath, logSuffix,
+  assertNoRetiredHeaderFields, encodeSegment, eventLineChunks, eventLines, generationLogFilename, generationLogPath, logPath, logSuffix,
   parseGenerationLogFilename, projectDir, scanLog, sessionDir, SessionLogScanner, toHeaderLine,
   type JsonlCompression,
 } from './format.ts'
@@ -67,6 +67,8 @@ export type { JsonlCompression } from './format.ts'
 const COLD_LOG_MEMO_MAX_ENTRIES = 2
 
 const DEFAULT_COMPRESSION: JsonlCompression = 'zstd'
+/** Bound initial event-row buffers while keeping each physical JSONL row intact. */
+const MATERIALIZATION_CHUNK_CODE_UNITS = 1024 * 1024
 /**
  * Internal scheduling constant, not deployment configuration: balance
  * frame-boundary event-loop yields against `setImmediate` overhead. One frame
@@ -1271,12 +1273,12 @@ class JsonlSessionPersistence extends SessionPersistence {
     const dir = sessionDir(this.root, meta.cwd, meta.id)
     const finalPath = logPath(this.root, meta.cwd, meta.id, this.compression)
     await this.rejectOppositeArtifact(meta.cwd, meta.id)
-    const content = await this.encodeMaterialization(meta, inheritedEventCount, events)
+    const write = (handle: FileHandle): Promise<void> => this.writeMaterialization(handle, meta, inheritedEventCount, events)
     /* v8 ignore next -- native Windows coverage exercises this platform dispatch; Linux covers the POSIX peer */
     if (process.platform === 'win32') {
-      await this.materializeWin32(project, dir, finalPath, meta.id, content)
+      await this.materializeWin32(project, dir, finalPath, meta.id, write)
     } else {
-      await this.materializePosix(project, dir, finalPath, meta.id, content)
+      await this.materializePosix(project, dir, finalPath, meta.id, write)
     }
   }
 
@@ -1286,7 +1288,7 @@ class JsonlSessionPersistence extends SessionPersistence {
     dir: string,
     finalPath: string,
     id: SessionId,
-    content: Buffer | string,
+    write: (handle: FileHandle) => Promise<void>,
   ): Promise<void> {
     await mkdir(this.root, { recursive: true, mode: 0o700 })
     await this.syncDirPosix(dirname(this.root))
@@ -1295,7 +1297,7 @@ class JsonlSessionPersistence extends SessionPersistence {
     await mkdir(dir, { recursive: true, mode: 0o700 })
     await this.syncDirPosix(project)
     await this.rejectExistingLog(finalPath, id)
-    const tmp = await this.writeSyncedTempFile(finalPath, content)
+    const tmp = await this.writeSyncedTempFile(finalPath, write)
     // Publish via link()+unlink(), NOT rename(): link fails with EEXIST if the
     // final path already exists, so two processes materializing the same id
     // concurrently cannot clobber each other. rename() would silently overwrite.
@@ -1330,13 +1332,13 @@ class JsonlSessionPersistence extends SessionPersistence {
     dir: string,
     finalPath: string,
     id: SessionId,
-    content: Buffer | string,
+    write: (handle: FileHandle) => Promise<void>,
   ): Promise<void> {
     await ensureDurableDirectoryWin32(this.root)
     await ensureDurableDirectoryWin32(project)
     await ensureDurableDirectoryWin32(dir)
     await this.rejectExistingLog(finalPath, id)
-    const tmp = await this.writeSyncedTempFile(finalPath, content)
+    const tmp = await this.writeSyncedTempFile(finalPath, write)
     try {
       await publishNewFileWin32(tmp, finalPath)
     } catch (error) {
@@ -1358,33 +1360,43 @@ class JsonlSessionPersistence extends SessionPersistence {
     }
   }
 
-  private async writeSyncedTempFile(finalPath: string, content: Buffer | string): Promise<string> {
+  private async writeSyncedTempFile(finalPath: string, write: (handle: FileHandle) => Promise<void>): Promise<string> {
     const tmp = `${finalPath}.${randomBytes(6).toString('hex')}.tmp`
     const handle = await open(tmp, 'wx', 0o600)
     try {
-      await handle.writeFile(content)
-      await handle.sync()
-    } finally {
-      await handle.close()
+      await using owned = handle
+      await write(owned)
+      await owned.sync()
+    } catch (error: unknown) {
+      try {
+        await rm(tmp, { force: true })
+      } catch (cleanupFailure: unknown) {
+        throw new AggregateError(
+          [error, cleanupFailure],
+          `failed to clean temporary session log "${tmp}" after an earlier failure`,
+        )
+      }
+      throw error
     }
     return tmp
   }
 
-  /** Encode the header and first batch without combining their frame boundaries. */
-  private async encodeMaterialization(
+  /** Write the header and first batch without combining their frame boundaries. */
+  private async writeMaterialization(
+    handle: FileHandle,
     meta: SessionHeader,
     inheritedEventCount: SessionLogOffsetType,
     events: readonly SessionEvent[],
-  ): Promise<Buffer | string> {
-    const header = JSON.stringify(toHeaderLine(meta, meta.isSeeded ? inheritedEventCount : undefined)) + '\n'
-    if (events.length === 0) {
-      return this.compression === 'none' ? header : compressZstdFrame(header)
+  ): Promise<void> {
+    const header = Buffer.from(`${JSON.stringify(toHeaderLine(meta, meta.isSeeded ? inheritedEventCount : undefined))}\n`)
+    await handle.writeFile(this.compression === 'none' ? header : await compressZstdFrame(header))
+    if (events.length === 0) return
+    const rows = eventLineChunks(events, MATERIALIZATION_CHUNK_CODE_UNITS)
+    if (this.compression === 'none') {
+      for (const chunk of rows) await handle.writeFile(chunk)
+      return
     }
-    const body = eventLines(events) + '\n'
-    if (this.compression === 'none') return header + body
-    const headerFrame = await compressZstdFrame(header)
-    const eventFrame = await compressZstdFrame(body)
-    return Buffer.concat([headerFrame, eventFrame])
+    for (const chunk of rows) await handle.writeFile(await compressZstdFrame(chunk))
   }
 
   /** Encode one durable append batch in the configured physical representation. */

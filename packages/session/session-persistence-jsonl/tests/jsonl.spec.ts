@@ -1,4 +1,4 @@
-import { MessageId, createMessage } from '@deepseek-ai/dsh-llm'
+import { MessageId, createMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { appendFile, mkdtemp, mkdir, rm, readFile, writeFile, readdir, stat, symlink } from 'node:fs/promises'
@@ -10,10 +10,11 @@ import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
 import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import {
-  assertNoRetiredHeaderFields, encodeSegment, eventLines, generationLogFilename, generationLogPath,
+  assertNoRetiredHeaderFields, encodeSegment, eventLine, eventLineChunks, eventLines, generationLogFilename, generationLogPath,
   logPath, parseGenerationLogFilename, projectDir, projectKey, scanLog, sessionDir, SessionLogScanner,
   toHeaderLine,
 } from '../src/format.ts'
+import { decompressZstdFrame, scanZstdFrames } from '../src/zstd.ts'
 import {
   runPersistenceContract, meta, oneTurnLog, releasedV1OneTurnLog,
 } from '../../session-persistence/tests/contract.ts'
@@ -1476,6 +1477,35 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
     await reader.close()
   })
 
+  it('removes a partially written first-write temporary and allows a retry', async () => {
+    const m = meta('materialize-write-failure', '/work')
+    const handle = await ctx.sessionPersistence.create(m)
+    const probePath = join(root, 'write-probe')
+    const probe = await (await import('node:fs/promises')).open(probePath, 'w')
+    const proto = Object.getPrototypeOf(probe) as { writeFile: (data: Buffer | string) => Promise<void> }
+    await probe.close()
+    await rm(probePath, { force: true })
+    const realWriteFile = proto.writeFile
+    let writeCalls = 0
+    const writeSpy = vi.spyOn(proto, 'writeFile').mockImplementation(async function (this: unknown, data: Buffer | string) {
+      writeCalls += 1
+      await realWriteFile.call(this, data)
+      if (writeCalls === 2) throw new Error('simulated first-write failure')
+    })
+
+    try {
+      await expect(handle.append(oneTurnLog())).rejects.toThrow('simulated first-write failure')
+      expect((await readdir(sessionDir(root, m.cwd, m.id))).filter(name => name.endsWith('.tmp'))).toEqual([])
+      await expect(stat(rawLogPath(root, m.cwd, m.id))).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally {
+      writeSpy.mockRestore()
+    }
+
+    await handle.append(oneTurnLog())
+    await handle.close()
+    expect((await readAll(ctx.sessionPersistence, m.id)).events).toEqual(oneTurnLog())
+  })
+
   it('close drains a routed event that arrives while it waits for an in-flight append', async () => {
     const m = meta('late-closer', '/work')
     const handle = await ctx.sessionPersistence.create(m) as JsonlSessionHandle
@@ -2567,6 +2597,83 @@ describe('JsonlSessionPersistence: nested Assistant streams', () => {
     }
     const header = JSON.stringify(toHeaderLine(meta('packed', '/work'))) + '\n'
     expect(scanLog(Buffer.from(header + text + '\n')).events).toEqual(log)
+  })
+
+  it('chunks complete event rows at the exact text limit and keeps one oversized row intact', () => {
+    const events: SessionEvent[] = [1, 2, 3].map((turn, seq) => ({
+      type: 'turn/start', seq: SessionSeq(seq), time: 1, data: { turn },
+    }))
+    const lines = events.map(eventLine)
+    const maxCodeUnits = lines[0]!.length + lines[1]!.length + 2
+    const chunks = Array.from(eventLineChunks(events, maxCodeUnits))
+
+    expect(chunks).toHaveLength(2)
+    expect(chunks.map(chunk => chunk.toString().slice(0, -1).split('\n'))).toEqual([
+      lines.slice(0, 2),
+      lines.slice(2),
+    ])
+    expect(chunks.every(chunk => chunk.length <= maxCodeUnits)).toBe(true)
+    expect(Buffer.concat(chunks).toString()).toBe(`${eventLines(events)}\n`)
+    expect(Array.from(eventLineChunks([], maxCodeUnits))).toEqual([])
+    expect(Array.from(eventLineChunks([events[0]!], 1))).toEqual([Buffer.from(`${lines[0]}\n`)])
+  })
+})
+
+describe('JsonlSessionPersistence: bounded initial materialization', () => {
+  it.each(['none', 'zstd'] as const)('writes a large seeded first batch with %s compression', async (compression) => {
+    const testRoot = await freshRoot()
+    const persistenceContext = new Context()
+    liveContexts.push(persistenceContext)
+    await persistenceContext.plugin(JsonlSessionPersistence, { root: testRoot, compression })
+
+    const inheritedPrefix: SessionEvent[] = Array.from({ length: 8 }, (_, index) => ({
+      type: 'user/message',
+      seq: SessionSeq(index),
+      time: index + 1,
+      data: createUserMessage({
+        content: [{ type: 'text', text: `${index}:${'x'.repeat(160_000)}` }],
+        source: { kind: 'user' },
+      }),
+      surfaceOp: 'append',
+    }))
+    const events: SessionEvent[] = [
+      ...inheritedPrefix,
+      {
+        type: 'session/end-seed',
+        seq: SessionSeq(inheritedPrefix.length),
+        time: inheritedPrefix.length + 1,
+        data: { inherited: true },
+      },
+    ]
+    const header: SessionHeader = {
+      ...meta('bounded-seed-materialization', '/work'),
+      parentSession: SessionId('bounded-seed-parent'),
+      isSeeded: true,
+    }
+    const handle = await persistenceContext.sessionPersistence.create(header, {
+      inheritedEventCount: SessionLogOffset(inheritedPrefix.length),
+    })
+    await handle.append(events)
+    await handle.close()
+
+    const path = logPath(testRoot, header.cwd, header.id, compression)
+    const storedBytes = await readFile(path)
+    let plaintext = storedBytes
+    if (compression === 'zstd') {
+      const { frames, tornStart } = scanZstdFrames(storedBytes)
+      expect(tornStart).toBeUndefined()
+      expect(frames).toHaveLength(3)
+      const decodedFrames = await Promise.all(frames.map(frame => decompressZstdFrame(
+        storedBytes.subarray(frame.start, frame.end),
+      )))
+      plaintext = Buffer.concat(decodedFrames)
+    }
+
+    const scanned = scanLog(plaintext)
+    expect(scanned.meta).toMatchObject({ isSeeded: true, parentSession: header.parentSession })
+    expect(scanned.inheritedEventCount).toBe(SessionLogOffset(inheritedPrefix.length))
+    expect(scanned.events).toEqual(events)
+    expect((await readAll(persistenceContext.sessionPersistence, header.id)).events).toEqual(events)
   })
 })
 
