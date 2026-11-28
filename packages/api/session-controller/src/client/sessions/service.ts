@@ -1,7 +1,7 @@
 /** Client catalog and source-labelled ownership of exact Session generations. */
 import type { Context, Fiber } from '@deepseek-ai/cordis'
 import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client'
-import { SessionSeq, type SessionId } from '@deepseek-ai/dsh-session/types'
+import { SessionSeq, type SessionId, type SessionOrigin } from '@deepseek-ai/dsh-session/types'
 import { workspaceTitleOf } from '@deepseek-ai/dsh-util-workspace-path'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import { SESSION_SEARCH_RESULT_LIMIT } from '../../types.ts'
@@ -15,8 +15,9 @@ import type { SessionFace } from '../contract/session.ts'
 import type {
   AgentContext, ISessions, SessionReference, SessionRetainInfo, SessionRetainOptions, SessionTarget,
 } from '../contract/sessions.ts'
-import type { SessionReferenceSource } from '../index.ts'
+import type { SessionReferenceSource, SessionRetainFacet } from '../index.ts'
 import { createScope, scopeIdentityOf, scopeOf as scopeTagOf } from '../scope.ts'
+import { EMPTY_RETAIN_INFO, heldFacets, shiftRetention } from './facets.ts'
 import { SessionManager } from './manager.ts'
 import type { SessionRemotes } from './remotes.ts'
 import type { SessionListPhase, SessionSearchResultItem, SessionProjectionSnapshot } from './manager.ts'
@@ -33,7 +34,7 @@ export interface SessionSummary {
   cwd?: string
   parentId?: SessionId
   /** Coarse durable origin for navigation filtering; not a continuation capability. */
-  origin?: 'subagent'
+  origin?: SessionOrigin
   /** Format classification supplied by the Host list, when available. */
   formatStatus?: SessionListEntry['formatStatus']
   /** Host running state for `ids` members; a display fallback for other rows. */
@@ -130,12 +131,24 @@ function displayTitleOf(title: string | undefined, cwd: string | undefined, id: 
 }
 
 /**
- * Increment a trailing fork number while preserving its half-width or
- * full-width parentheses; an unnumbered title starts with ` (1)`.
+ * Increment the fork number until the candidate is not taken.
  * @param title - source session's durable title.
+ * @param taken - durable titles of Host-listed sessions.
  * @returns the title assigned to the fork child.
  */
-function increasedForkTitle(title: string): string {
+function increasedForkTitle(title: string, taken: ReadonlySet<string>): string {
+  let next = incrementedTitle(title)
+  while (taken.has(next)) next = incrementedTitle(next)
+  return next
+}
+
+/**
+ * Increment a trailing fork number while preserving its half-width or
+ * full-width parentheses; an unnumbered title starts with ` (1)`.
+ * @param title - title to increment.
+ * @returns the title with the next fork number.
+ */
+function incrementedTitle(title: string): string {
   const ascii = /^(.*?)\((\d+)\)$/u.exec(title)
   if (ascii?.[1] !== undefined && ascii[2] !== undefined) {
     return `${ascii[1]}(${BigInt(ascii[2]) + 1n})`
@@ -147,13 +160,17 @@ function increasedForkTitle(title: string): string {
   return `${title} (1)`
 }
 
-/** Source labels are dictionary keys, including names also present on Object.prototype. */
-function freezeRetainedBy(counts: Partial<Record<SessionReferenceSource, number>>): SessionRetainInfo['retainedBy'] {
-  Object.setPrototypeOf(counts, null)
-  return Object.freeze(counts)
+/**
+ * Drop what no remaining reference keeps: the connection when none keeps it, otherwise the older window pages
+ * when no facet computes over them any longer.
+ */
+function releaseConnectionWork(session: Session, before: SessionRetainInfo, after: SessionRetainInfo): void {
+  if ((before.connectionCount ?? 0) > 0 && after.connectionCount === undefined) {
+    void session.disconnect()
+    return
+  }
+  if (before.retainedFacets !== undefined && after.retainedFacets === undefined) session.bufferOlder()
 }
-
-const EMPTY_RETAIN_INFO: SessionRetainInfo = Object.freeze({ referenceCount: 0, retainedBy: freezeRetainedBy({}) })
 
 interface ScopeRecord {
   fiber: Fiber
@@ -287,13 +304,14 @@ export class ClientSessions implements ISessions {
   }
 
   retain(target: SessionTarget, options: SessionRetainOptions): SessionReference {
-    const { source, signal } = options
+    const { source, signal, facets } = options
+    const connected = options.connection !== false
     signal?.throwIfAborted()
     if (this.closed) throw new Error('Session Controller is disposed')
     const id = this.manager.resolveTarget(target)
-    const reference = this.retainScope(id, source)
+    const reference = this.retainScope(id, source, heldFacets(facets), connected)
     try {
-      reference.attachOpening(this.manager.get(id).open(), signal)
+      reference.attachOpening(connected ? this.manager.get(id).open() : Promise.resolve(), signal)
       return reference
     } catch (error) {
       reference.release()
@@ -454,20 +472,29 @@ export class ClientSessions implements ISessions {
    * @param opts - source session id, the optional exact inclusive boundary
    *   seq (a real event seq the caller already knows; a cut inside an open
    *   turn is balanced Host-side with synthetic closers, and omission selects
-   *   the latest completed-turn prefix), a synchronous callback once the Host
-   *   has created the child, the optional inherited-title increment, and
-   *   permission to start source migration.
+   *   the latest completed-turn prefix), optional title increment, permission to
+   *   start source migration, and child origin. The creation observer receives
+   *   the child before renaming starts. A second argument of true marks a
+   *   child that was published before Workspace attachment failed.
    * @returns the child session id after attempting any requested title increment.
-   *   Callback and title failures are logged and preserve the successful result.
-   * @throws {SessionForkError} with the source id when the Host fork fails.
+   * @throws {SessionForkError} when the Host fork fails.
    */
   async fork(opts: {
     sessionId: SessionId
     atSeq?: number
     increaseTitle?: boolean
-    onCreated?: (childId: SessionId) => void
+    onCreated?: (childId: SessionId, workspaceAttachFailed?: true) => void
     allowMigration?: boolean
+    origin?: 'side'
   }): Promise<SessionId> {
+    const notifyCreated = (childId: SessionId, workspaceAttachFailed?: true): void => {
+      try {
+        if (workspaceAttachFailed) opts.onCreated?.(childId, true)
+        else opts.onCreated?.(childId)
+      } catch (error: unknown) {
+        console.warn('fork child creation callback failed:', error)
+      }
+    }
     const sourceTitle = opts.increaseTitle
       ? this.list.getSnapshot().byId[opts.sessionId]?.title
       : undefined
@@ -475,18 +502,24 @@ export class ClientSessions implements ISessions {
       sessionId: opts.sessionId,
       ...(opts.atSeq === undefined ? {} : { atSeq: SessionSeq(opts.atSeq) }),
       ...(opts.allowMigration === undefined ? {} : { allowMigration: opts.allowMigration }),
+      ...(opts.origin === undefined ? {} : { origin: opts.origin }),
     })
-    if (!result.ok) throw new SessionForkError(result.error, opts.sessionId)
+    if (!result.ok) {
+      // A Workspace attachment failure still published the child, so the caller can open it.
+      if (result.error.code === 'session/workspace-attach-failed') {
+        this.projectList()
+        notifyCreated(result.error.details.sessionId, true)
+      }
+      throw new SessionForkError(result.error, opts.sessionId)
+    }
     this.projectList()
     const childId = result.value.sessionId
-    try {
-      opts.onCreated?.(childId)
-    } catch (error: unknown) {
-      console.warn('fork child creation callback failed:', error)
-    }
+    notifyCreated(childId)
     if (sourceTitle !== undefined) {
       try {
-        const renamed = await this.manager.rename(childId, increasedForkTitle(sourceTitle))
+        const list = this.list.getSnapshot()
+        const taken = new Set(list.ids.flatMap(id => list.byId[id]?.title ?? []))
+        const renamed = await this.manager.rename(childId, increasedForkTitle(sourceTitle, taken))
         if (!renamed.ok) console.warn('fork child rename failed:', renamed.error)
       } catch (error: unknown) {
         console.warn('fork child rename failed:', error)
@@ -511,7 +544,7 @@ export class ClientSessions implements ISessions {
    */
   retainAgentScope(id: SessionId): SessionReference {
     if (this.closed) throw new Error('Session Controller is disposed')
-    return this.retainScope(id, 'gateway')
+    return this.retainScope(id, 'gateway', [], false)
   }
 
   /**
@@ -553,23 +586,25 @@ export class ClientSessions implements ISessions {
     return this.scopes.get(id)?.binding
   }
 
-  private retainScope(id: SessionId, source: SessionReferenceSource): ClientSessionReference {
+  private retainScope(
+    id: SessionId,
+    source: SessionReferenceSource,
+    facets: readonly SessionRetainFacet[],
+    connected: boolean,
+  ): ClientSessionReference {
     const record = this.scopes.get(id) ?? this.materializeScope(id)
-    const previous = record.retention
-    record.retention = Object.freeze({
-      referenceCount: previous.referenceCount + 1,
-      retainedBy: freezeRetainedBy({ ...previous.retainedBy, [source]: (previous.retainedBy[source] ?? 0) + 1 }),
-    })
+    const use = { source, facets, connected }
+    record.retention = shiftRetention(record.retention, use, 1)
     const reference = new ClientSessionReference(id, record, () => {
       if (!record.live) return
-      const count = record.retention.referenceCount - 1
-      const { [source]: sourceCount = 0, ...otherSources } = record.retention.retainedBy
-      const retainedBy = sourceCount > 1 ? { ...otherSources, [source]: sourceCount - 1 } : otherSources
-      record.retention = count === 0
-        ? EMPTY_RETAIN_INFO
-        : Object.freeze({ referenceCount: count, retainedBy: freezeRetainedBy(retainedBy) })
-      if (count === 0) this.retireScope(id, record)
-      else this.publishRetention(id)
+      const before = record.retention
+      record.retention = shiftRetention(before, use, -1)
+      if (record.retention.referenceCount === 0) {
+        this.retireScope(id, record)
+        return
+      }
+      this.publishRetention(id)
+      releaseConnectionWork(record.session, before, record.retention)
     })
     if (this.list.getSnapshot().byId[id] === undefined && this.manager.subagentAddress(id) !== undefined) {
       this.projectList()

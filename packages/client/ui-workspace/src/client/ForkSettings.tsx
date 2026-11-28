@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { ForkPreferences } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
-import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import css from './ForkSettings.module.css'
 
 export interface ForkSettingsInjected {
@@ -9,7 +9,7 @@ export interface ForkSettingsInjected {
   updateForkPreference: <K extends keyof ForkPreferences>(field: K, value: ForkPreferences[K]) => Promise<boolean>
 }
 
-type ForkSettingsProps = PropsRuntime<'settings.general.item'>
+type ForkSettingsProps = PropsRuntime<'settings.general.group.interaction.item'>
   & PropsLocale<'workspace'> & InjectFace<ForkSettingsInjected>
 
 const PLACEMENTS = [

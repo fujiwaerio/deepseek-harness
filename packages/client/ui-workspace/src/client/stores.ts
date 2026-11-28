@@ -65,11 +65,13 @@ type WorkspaceViewActions = {
     accountKeys: readonly string[],
     source: SessionOrderSource,
   ) => void
-  placeForkSession: (
+  placeForkOrder: (
     draft: WorkspaceViewState,
-    childId: SessionId,
+    childId: string,
+    sourceId: string,
     accountKeys: readonly string[],
-    after?: { sessionId: SessionId; orderSource: SessionOrderSource },
+    source: SessionOrderSource,
+    placement?: 'above-source' | 'top' | 'below-source',
   ) => void
   setArchivedFilter: (draft: WorkspaceViewState, filter: ArchivedFilter) => void
 }
@@ -130,18 +132,26 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
           return [key, selected.has(key) ? [sessionId, ...order.filter(id => id !== sessionId)] : order]
         }))
       },
-      placeForkSession: (d, childId, accountKeys, after) => {
+      placeForkOrder: (d, childId, sourceId, accountKeys, source, placement = 'above-source') => {
         if (d.orderBy !== 'manual') return
         for (const key of accountKeys) {
-          const saved = (d.sessionOrderByAccount[key] ?? []).filter(id => id !== childId)
-          if (after !== undefined && !saved.includes(after.sessionId)) {
-            const { members, summaries, rowState } = after.orderSource
-            const complete = reconcileManualOrder(members[key] ?? [], saved, summaries, rowState)
-            const existing = new Set([...saved, childId])
-            saved.push(...complete.filter(id => !existing.has(id)))
+          const saved = d.sessionOrderByAccount[key] ?? []
+          if (saved.includes(childId)) continue
+          const below = placement === 'below-source' && !source.rowState.pinnedSessionIds.some(id => id === sourceId)
+          let order = saved
+          if (placement === 'above-source' || (below && !saved.includes(sourceId))) {
+            const complete = reconcileManualOrder(source.members[key] ?? [], saved, source.summaries, source.rowState)
+              .filter(id => id !== childId)
+            if (placement === 'above-source') order = complete
+            else {
+              const known = new Set(saved)
+              order = [...saved, ...complete.filter(id => !known.has(id))]
+            }
           }
-          const index = after === undefined ? 0 : saved.indexOf(after.sessionId) + 1
-          d.sessionOrderByAccount[key] = [...saved.slice(0, index), childId, ...saved.slice(index)]
+          const at = order.indexOf(sourceId)
+          if (placement === 'above-source' && at === -1) continue
+          const index = below ? at + 1 : placement === 'above-source' ? at : 0
+          d.sessionOrderByAccount[key] = [...order.slice(0, index), childId, ...order.slice(index)]
         }
       },
       setArchivedFilter: (d, filter: ArchivedFilter) => { d.archivedFilter = filter },
