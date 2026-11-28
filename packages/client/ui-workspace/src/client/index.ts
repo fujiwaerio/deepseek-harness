@@ -20,7 +20,8 @@ import type {} from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import type {} from '@deepseek-ai/dsh-client-product-analytics/client'
 import type { Context } from '@deepseek-ai/cordis'
 import type { RemoteHostFacts } from '@deepseek-ai/dsh-api-remotes/client'
-import type { ISessions, SessionForkError } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { ForkPreferences, ISessions, SessionForkError } from '@deepseek-ai/dsh-api-session-controller/client'
+import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {
   IWorkspaces, SessionActivity, WorkspaceArchiveError, WorkspaceId, WorkspaceSnapshot,
 } from '@deepseek-ai/dsh-api-workspace-controller/client'
@@ -49,6 +50,8 @@ import { createWorkspaceShortcutControls, installWorkspaceShortcuts } from './sh
 import { UiWorkspaceService } from './navigation.ts'
 import { createWorkspaceViewStore, FLAT_SESSION_ORDER_KEY } from './stores.ts'
 import { forkGroupKeys } from './tree.ts'
+import { pinOrderSource } from './pin-order.ts'
+import { ForkSettings, type ForkSettingsInjected } from './ForkSettings.tsx'
 import { WorkspaceBrowser } from './rows/WorkspaceBrowser.tsx'
 import { ArchiveSessionRowButton, SessionArchiveConfirmDialog } from './session-actions/ArchiveSession.tsx'
 import { derive } from './session-actions/derived.ts'
@@ -135,6 +138,19 @@ export function apply(ctx: Context): void {
     },
   })
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-workspace: dictionaries')
+  ctx.inject(['configForms'], (scope) => {
+    const form = scope.configForms.get<ForkPreferences>('session-controller')
+    scope.slots.inject('settings.general.item', () => scope.slots.register({
+      name: 'settings.general.item',
+      id: 'session-fork',
+      order: 23,
+      locale: NS,
+      inject: (): ForkSettingsInjected => ({
+        hooks: { forkPreferences: form },
+        updateForkPreference: (field, value) => form.set(field, value),
+      }),
+    }, ForkSettings))
+  })
   const shortcutControls = createWorkspaceShortcutControls()
 
   const searchSessions: WorkspaceBrowserInjected['searchSessions'] = async (query, signal) => {
@@ -225,9 +241,18 @@ export function apply(ctx: Context): void {
   })
   const forkInjected = (): ForkSessionInjected => ({
     forkSession: (sessionId) => {
+      const placement = ctx.get('configForms')?.get<ForkPreferences>('session-controller')
+        .getSnapshot().value?.forkSidebarPlacement ?? 'top'
       uiWorkspace.forkSession(sessionId, (childId) => {
-        const groups = forkGroupKeys(workspaces.list.getSnapshot().items, sessions.list.getSnapshot().byId, sessionId, childId)
-        viewInstance.actions.prependForkSession(childId, [...groups, FLAT_SESSION_ORDER_KEY])
+        if (placement !== 'normal') {
+          const { items, pinnedSessionIds, archivedSessionIds } = workspaces.list.getSnapshot()
+          const list = sessions.list.getSnapshot()
+          const groups = forkGroupKeys(items, list.byId, sessionId, childId)
+          const after = placement === 'below-source' && !pinnedSessionIds.includes(sessionId)
+            ? { sessionId, orderSource: pinOrderSource(items, list, { pinnedSessionIds, archivedSessionIds }) }
+            : undefined
+          viewInstance.actions.placeForkSession(childId, [...groups, FLAT_SESSION_ORDER_KEY], after)
+        }
         ctx.get('productAnalytics')?.track('branch_session_click', { session_id: childId, parent_session_id: sessionId, click_position: 'sidebar' })
       }, { allowMigration: false }).catch((error: unknown) => {
         if (error instanceof Error && error.name === 'SessionForkError'

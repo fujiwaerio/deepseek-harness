@@ -4,8 +4,9 @@ import { MenuRegistry } from '@deepseek-ai/dsh-client-ui-context-menu/src/client
 import { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type {
-  ISessions, SessionListState, SessionReference, SessionSnapshot, SessionSummary,
+  ForkPreferences, ISessions, SessionListState, SessionReference, SessionSnapshot, SessionSummary,
 } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
 import { SessionForkError } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { WorkspaceId, WorkspaceSnapshot, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -28,6 +29,7 @@ import { SessionRenameDialog } from '../src/client/session-actions/RenameSession
 import { RowActionToast } from '../src/client/session-actions/RowActionToast.tsx'
 import type { ArchiveToastInjected, ToastDisplayInjected } from '../src/client/contract/toast.ts'
 import { WorkspacePicker } from '../src/client/WorkspacePicker.tsx'
+import type { ForkSettingsInjected } from '../src/client/ForkSettings.tsx'
 import { FLAT_SESSION_ORDER_KEY } from '../src/client/stores.ts'
 import { deriveGroups, reconcileManualOrder, UNGROUPED_KEY } from '../src/client/tree.ts'
 import { apply as hostApply } from '../src/index.ts'
@@ -176,16 +178,16 @@ async function bench(access: 'fake' | 'static' = 'fake') {
   }
 }
 
-type HoleName = 'sidebar.workspaces' | 'conversation.hero.workspace' | 'conversation.empty.workspace' | 'shell.overlay'
+type HoleName = 'sidebar.workspaces' | 'conversation.hero.workspace' | 'conversation.empty.workspace' | 'shell.overlay' | 'settings.general.item'
 
 const MENU_ITEM = 'sidebar.workspaces.session.menu.item'
 const ROW_ACTION = 'sidebar.workspaces.session.row.action'
-type RowListName = typeof MENU_ITEM | typeof ROW_ACTION | 'shell.overlay'
+type RowListName = typeof MENU_ITEM | typeof ROW_ACTION | 'shell.overlay' | 'settings.general.item'
 
 /** Declare any subset of the holes with a single root registration ('root' is a single slot); the overlay is a list. */
 function declare(slots: SlotRegistry, ...names: HoleName[]): () => void {
   const children = Object.fromEntries([...names, 'contextMenu.content', 'contextMenu.icon'].map(name => [
-    name, { kind: name === 'shell.overlay' ? 'list' : name.startsWith('contextMenu.') ? 'keyed' : 'single', scope: 'root',
+    name, { kind: name === 'shell.overlay' || name === 'settings.general.item' ? 'list' : name.startsWith('contextMenu.') ? 'keyed' : 'single', scope: 'root',
       ...name === 'contextMenu.icon' ? { inline: true } : {} },
   ]))
   return slots.register({ name: 'root', children } as never, () => null)
@@ -736,6 +738,42 @@ describe('ui-workspace apply', () => {
       expect(b.selectPanel).not.toHaveBeenCalled()
     },
   )
+
+  it.each([
+    { placement: 'below-source', saved: ['source', 'older'], expected: ['source', 'forked', 'older'] },
+    { placement: 'below-source', saved: ['older'], expected: ['older', 'source', 'forked'] },
+    { placement: 'normal', saved: ['source', 'older'], expected: ['source', 'older'] },
+  ] as const)('uses $placement for a sidebar fork with saved order $saved', async ({ placement, saved, expected }) => {
+    const b = await bench()
+    const value = createSnapshotStore<ConfigFormSnapshot<ForkPreferences>>({
+      status: 'ready', value: { forkSidebarPlacement: 'top', forkExtraGoalRounds: 0 },
+      base: undefined, user: undefined, revision: 1, writable: true,
+    })
+    const set = vi.fn(async (field: keyof ForkPreferences, choice: ForkPreferences[keyof ForkPreferences]) => {
+      const snapshot = value.getSnapshot()
+      value.set({ ...snapshot, value: { ...snapshot.value!, [field]: choice } })
+      return true
+    })
+    b.ctx.provide('configForms', { get: () => ({ ...value, set }) } as never)
+    b.setWorkspaces(workspaceState([workspace('alpha', ['source', 'older'])]))
+    b.setSessions(sessionState([summary('source', 3), summary('older', 2)]))
+    declare(b.slots, 'sidebar.workspaces', 'shell.overlay', 'settings.general.item')
+    await b.ctx.plugin({ inject: [...inject], apply }).await()
+    const view = viewInstance(b.slots)
+    view.actions.setOrderBy('manual', { alpha: saved, [FLAT_SESSION_ORDER_KEY]: saved })
+    const settings = faceOf(entry(b.slots, 'settings.general.item', 'session-fork')) as ForkSettingsInjected
+    await expect(settings.updateForkPreference('forkSidebarPlacement', placement)).resolves.toBe(true)
+    await expect(settings.updateForkPreference('forkExtraGoalRounds', 96)).resolves.toBe(true)
+    expect(set).toHaveBeenCalledWith('forkExtraGoalRounds', 96)
+    b.fork.mockImplementationOnce(async ({ onCreated }) => {
+      onCreated?.(sid('forked'))
+      return sid('forked')
+    })
+    sessionMenuActions(b.ctx).forkSession(sid('source'))
+    await settled()
+    expect(view.getSnapshot().sessionOrderByAccount.alpha).toEqual(expected)
+    expect(view.getSnapshot().sessionOrderByAccount[FLAT_SESSION_ORDER_KEY]).toEqual(expected)
+  })
 
   it('does not create a manual order when the sidebar fork runs in recently updated mode', async () => {
     const b = await bench()

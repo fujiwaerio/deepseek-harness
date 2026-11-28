@@ -65,7 +65,12 @@ type WorkspaceViewActions = {
     accountKeys: readonly string[],
     source: SessionOrderSource,
   ) => void
-  prependForkSession: (draft: WorkspaceViewState, sessionId: SessionId, accountKeys: readonly string[]) => void
+  placeForkSession: (
+    draft: WorkspaceViewState,
+    childId: SessionId,
+    accountKeys: readonly string[],
+    after?: { sessionId: SessionId; orderSource: SessionOrderSource },
+  ) => void
   setArchivedFilter: (draft: WorkspaceViewState, filter: ArchivedFilter) => void
 }
 
@@ -125,11 +130,18 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
           return [key, selected.has(key) ? [sessionId, ...order.filter(id => id !== sessionId)] : order]
         }))
       },
-      prependForkSession: (d, sessionId, accountKeys) => {
+      placeForkSession: (d, childId, accountKeys, after) => {
         if (d.orderBy !== 'manual') return
         for (const key of accountKeys) {
-          const saved = d.sessionOrderByAccount[key] ?? []
-          d.sessionOrderByAccount[key] = [sessionId, ...saved.filter(id => id !== sessionId)]
+          const saved = (d.sessionOrderByAccount[key] ?? []).filter(id => id !== childId)
+          if (after !== undefined && !saved.includes(after.sessionId)) {
+            const { members, summaries, rowState } = after.orderSource
+            const complete = reconcileManualOrder(members[key] ?? [], saved, summaries, rowState)
+            const existing = new Set([...saved, childId])
+            saved.push(...complete.filter(id => !existing.has(id)))
+          }
+          const index = after === undefined ? 0 : saved.indexOf(after.sessionId) + 1
+          d.sessionOrderByAccount[key] = [...saved.slice(0, index), childId, ...saved.slice(index)]
         }
       },
       setArchivedFilter: (d, filter: ArchivedFilter) => { d.archivedFilter = filter },

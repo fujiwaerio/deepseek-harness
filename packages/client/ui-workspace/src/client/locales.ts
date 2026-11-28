@@ -4,8 +4,33 @@
  * messages (wire error strings) pass through untranslated by policy.
  */
 
+const forkSettingsEn = {
+  'forkSettings.placement': 'Sidebar fork placement',
+  'forkSettings.placementDescription': 'Choose where a new fork appears in manually sorted lists.',
+  'forkSettings.top': 'Top of ordinary sessions',
+  'forkSettings.below': 'Below the original session',
+  'forkSettings.normal': 'Follow the existing order',
+  'forkSettings.rounds': 'Extra Goal rounds for forks',
+  'forkSettings.roundsDescription': 'Adds to the inherited limit of an unfinished Goal in each new fork.',
+  'forkSettings.off': 'Off',
+  'forkSettings.plus': '+{n}',
+  'forkSettings.warning': 'Consider handing off to a fresh session. Long runs on inherited history may reduce performance or behave unpredictably.',
+  'forkSettings.failed': 'Could not save the fork preference. Try again.',
+}
+
 /** Simplified Chinese dictionary (the key-set source of truth). */
 export const zh = {
+  'forkSettings.placement': '侧栏分支位置',
+  'forkSettings.placementDescription': '设置手动排序时，新分支在侧栏列表中的位置。',
+  'forkSettings.top': '普通会话顶部',
+  'forkSettings.below': '紧跟源会话',
+  'forkSettings.normal': '沿用原排序',
+  'forkSettings.rounds': '分支自动追加 Goal 轮数',
+  'forkSettings.roundsDescription': '在每个新分支中，增加继承而来的未完成目标轮数上限。',
+  'forkSettings.off': '关闭',
+  'forkSettings.plus': '+{n}',
+  'forkSettings.warning': '建议移交给新会话处理。长历史分支运行过多轮次可能降低效能或出现不可预测的问题。',
+  'forkSettings.failed': '无法保存分支设置，请重试。',
   'defaultWorkspace.failed': '无法创建默认工作区，请通过“选择工作区”选择文件夹',
   'draft.workspaceRequired': '请先选择工作区',
   'draft.initializationFailed': '暂时无法填入草稿，请稍后重试',
@@ -132,6 +157,7 @@ export type WorkspaceKey = keyof typeof zh
 
 /** English dictionary, checked complete against the zh key set. */
 export const en = {
+  ...forkSettingsEn,
   'defaultWorkspace.failed': 'Unable to create default workspace. Use Choose workspace to select a folder.',
   'draft.workspaceRequired': 'Choose a workspace first.',
   'draft.initializationFailed': 'Could not fill the draft. Please try again shortly.',
@@ -255,6 +281,7 @@ export const en = {
 
 /** Japanese copy, checked against the English keys. */
 export const ja = {
+  ...forkSettingsEn,
   'defaultWorkspace.failed': 'デフォルトのワークスペースを作成できません。ワークスペースを選択してフォルダーを選んでください。',
   'draft.workspaceRequired': '先にワークスペースを選択してください。',
   'draft.initializationFailed': '下書きを埋め込めませんでした。しばらくしてからもう一度お試しください。',
@@ -378,6 +405,7 @@ export const ja = {
 
 /** Spanish dictionary, checked against the English keys. */
 export const es = {
+  ...forkSettingsEn,
   'defaultWorkspace.failed': 'No se puede crear el espacio de trabajo predeterminado. Utilice Elegir espacio de trabajo para seleccionar una carpeta.',
   'draft.workspaceRequired': 'Elija un espacio de trabajo primero.',
   'draft.initializationFailed': 'No se pudo completar el borrador. Inténtelo de nuevo en breve.',
@@ -501,6 +529,7 @@ export const es = {
 
 /** French dictionary, checked against the English keys. */
 export const fr = {
+  ...forkSettingsEn,
   'defaultWorkspace.failed': 'Impossible de créer un espace de travail par défaut. Utilisez Choisir un espace de travail pour sélectionner un dossier.',
   'draft.workspaceRequired': "Choisissez d'abord un espace de travail.",
   'draft.initializationFailed': 'Impossible de remplir le projet. Veuillez réessayer sous peu.',
@@ -624,6 +653,7 @@ export const fr = {
 
 /** German dictionary, checked against the English keys. */
 export const de = {
+  ...forkSettingsEn,
   'defaultWorkspace.failed': 'Der Standardarbeitsbereich kann nicht erstellt werden. Verwenden Sie „Arbeitsbereich auswählen“, um einen Ordner auszuwählen.',
   'draft.workspaceRequired': 'Wählen Sie zunächst einen Arbeitsbereich.',
   'draft.initializationFailed': 'Der Entwurf konnte nicht ausgefüllt werden. Bitte versuchen Sie es in Kürze noch einmal.',
@@ -747,6 +777,7 @@ export const de = {
 
 /** Russian dictionary, checked against the English keys. */
 export const ru = {
+  ...forkSettingsEn,
   'defaultWorkspace.failed': 'Невозможно создать рабочую область по умолчанию. Используйте «Выбрать рабочее пространство», чтобы выбрать папку.',
   'draft.workspaceRequired': 'Сначала выберите рабочее место.',
   'draft.initializationFailed': 'Не удалось заполнить черновик. Пожалуйста, повторите попытку в ближайшее время.',
@@ -870,6 +901,7 @@ export const ru = {
 
 /** Portuguese dictionary, checked against the English keys. */
 export const pt = {
+  ...forkSettingsEn,
   'defaultWorkspace.failed': 'Não foi possível criar o espaço de trabalho padrão. Use Escolher espaço de trabalho para selecionar uma pasta.',
   'draft.workspaceRequired': 'Escolha um espaço de trabalho primeiro.',
   'draft.initializationFailed': 'Não foi possível preencher o rascunho. Por favor, tente novamente em breve.',

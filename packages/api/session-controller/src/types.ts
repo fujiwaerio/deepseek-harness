@@ -313,6 +313,14 @@ export interface SessionForkRequest {
   readonly allowMigration?: boolean
 }
 
+/** Profile preferences applied when a Session is forked. */
+export interface ForkPreferences {
+  /** Placement of a sidebar fork in manual lists. */
+  readonly forkSidebarPlacement: 'top' | 'below-source' | 'normal'
+  /** Additional Goal rounds, or zero to keep the inherited cap. */
+  readonly forkExtraGoalRounds: 0 | 32 | 64 | 96 | 128 | 256 | 512
+}
+
 /** Identity of a newly forked Session. */
 export interface SessionForkValue {
   readonly sessionId: SessionId

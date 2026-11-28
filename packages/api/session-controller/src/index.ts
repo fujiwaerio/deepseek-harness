@@ -4,7 +4,7 @@ import { hostname } from 'node:os'
 import { resolve } from 'node:path'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-fs'
-import { Context, Service } from '@deepseek-ai/cordis'
+import { Context, Service, type Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { errorChain, ReasoningEffortId, type MessageSource } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-client-file-upload'
@@ -46,6 +46,7 @@ import type {
   SessionFollowRequest,
   SessionForkRequest,
   SessionForkValue,
+  ForkPreferences,
   SessionListRequest,
   SessionListValue,
   SessionOpenWorkspacePathRequest,
@@ -112,10 +113,15 @@ export interface Config {
   readonly nativeOpen?: boolean
   /** Positive integral milliseconds of list work before yielding between complete rows. */
   readonly listWorkSliceMs?: number
+  /** Placement of a sidebar fork in manual order. */
+  readonly forkSidebarPlacement?: Volatile<ForkPreferences['forkSidebarPlacement']>
+  /** Extra Goal rounds granted to a new fork with an unfinished goal. */
+  readonly forkExtraGoalRounds?: Volatile<ForkPreferences['forkExtraGoalRounds']>
 }
 
 /** Deployment policy after schema defaults have been applied. */
-type ResolvedConfig = Config & { readonly listWorkSliceMs: number }
+type ConfigInput = Omit<Config, keyof ForkPreferences> & Partial<ForkPreferences>
+type ResolvedConfig = Required<Pick<Config, keyof ForkPreferences | 'listWorkSliceMs'>> & Pick<Config, 'nativeOpen'>
 
 /** Host integrations replaceable by direct unit tests. */
 export interface SessionControllerInternals {
@@ -149,9 +155,11 @@ export class SessionController extends TypertRemoteService {
     'workspaceRegistry',
   ]
 
-  static Config: z<Config, ResolvedConfig> = z.object({
+  static Config: z<ConfigInput, ResolvedConfig> = z.object({
     nativeOpen: z.boolean(),
     listWorkSliceMs: z.natural().min(1).default(16),
+    forkSidebarPlacement: z.union(['top', 'below-source', 'normal'] as const).default('top').volatile(),
+    forkExtraGoalRounds: z.union([0, 32, 64, 96, 128, 256, 512] as const).default(0).volatile(),
   })
 
   private historyController!: HistoryController
@@ -168,16 +176,19 @@ export class SessionController extends TypertRemoteService {
   private readonly revealPath: (path: string, signal: AbortSignal) => Promise<void>
   private readonly canOpenPath: () => boolean
   private readonly listWorkSliceMs: number
+  private readonly forkExtraGoalRounds: () => number
   private readonly promotions = new Set<Promise<void>>()
 
   /**
    * @param ctx - Host context containing the Session capability assembly.
-   * @param config - native-opener and list-scheduling deployment policy.
+   * @param config - native-opener, list-scheduling, and fork policy.
    * @param internals - host integrations replaceable by direct unit tests.
    */
   constructor(ctx: Context, config: Config, internals: SessionControllerInternals = {}) {
     super(ctx, 'sessionController', { namespace: 'session' })
-    this.listWorkSliceMs = SessionController.Config(config).listWorkSliceMs
+    const { listWorkSliceMs } = config
+    this.listWorkSliceMs = SessionController.Config(listWorkSliceMs === undefined ? {} : { listWorkSliceMs }).listWorkSliceMs
+    this.forkExtraGoalRounds = () => config.forkExtraGoalRounds?.get() ?? 0
     this.fileApplications = internals.fileApplications ?? nativeFileApplications
     this.openFileApplication = internals.openFileApplication ?? openNativeFileApplication
     this.openPath = internals.openPath ?? openNativeAssociatedPath
@@ -191,7 +202,7 @@ export class SessionController extends TypertRemoteService {
     ctx.typert.resources.register('session', { resolve: resolveSessionResource })
     this.agents = new ApiSessionAgentController(ctx)
     this.agents.initialize()
-    this.commands = new SessionCommandController(ctx, this.agents, process.cwd())
+    this.commands = new SessionCommandController(ctx, this.agents, process.cwd(), this.forkExtraGoalRounds)
     ctx.effect(() => ctx.fileUploads.registerAgentResolver(async (sessionId) => {
       const result = await this.agents.resolveAgent(sessionId)
       if ('error' in result) throw result.error

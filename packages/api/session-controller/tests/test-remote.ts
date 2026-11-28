@@ -1,5 +1,5 @@
 /** Test-only direct Remote face over the Session Controller's internal controllers. */
-import type { SessionControllerInternals } from '../src/index.ts'
+import type { Config, SessionControllerInternals } from '../src/index.ts'
 
 import { SessionLogOffset } from '@deepseek-ai/dsh-session'
 import { Service, type Context } from '@deepseek-ai/cordis'
@@ -107,6 +107,7 @@ export interface TestSessionRemoteDefaults {
   readonly revealPath?: (path: string, signal: AbortSignal) => Promise<void>
   readonly canOpenPath?: () => boolean
   readonly listWorkSliceMs?: number
+  readonly forkExtraGoalRounds?: Config['forkExtraGoalRounds']
 }
 
 const installed = new WeakMap<Context, SessionController>()
@@ -309,6 +310,7 @@ async function installControllers(
       {
         ...defaults.nativeOpen === undefined ? {} : { nativeOpen: defaults.nativeOpen },
         ...defaults.listWorkSliceMs === undefined ? {} : { listWorkSliceMs: defaults.listWorkSliceMs },
+        ...defaults.forkExtraGoalRounds === undefined ? {} : { forkExtraGoalRounds: defaults.forkExtraGoalRounds },
       },
       {
         ...defaults.openPath === undefined ? {} : { openPath: defaults.openPath },

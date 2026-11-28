@@ -245,7 +245,8 @@ export interface Config {
 ## `@deepseek-ai/dsh-api-session-controller`
 
 - `inject`: `agentDefaultModel` · `agents` · `attachments` · `fileUploads` · `fs` · `llm` · `remoteAccess` · `sessions` · `sessionProjections` · `sessionQuery` · `typert` · `typertGateway` · `workspaceRegistry`
-- `source`: [`packages/api/session-controller/src/index.ts:110`](../packages/api/session-controller/src/index.ts)
+- `refs`: `Volatile` (`@deepseek-ai/cordis`)
+- `source`: [`packages/api/session-controller/src/index.ts:111`](../packages/api/session-controller/src/index.ts)
 
 ```ts config-catalog
 /** Session Controller deployment policy. */
@@ -254,6 +255,18 @@ export interface Config {
   readonly nativeOpen?: boolean
   /** Positive integral milliseconds of list work before yielding between complete rows. */
   readonly listWorkSliceMs?: number
+  /** Placement of a sidebar fork in manual order. */
+  readonly forkSidebarPlacement?: Volatile<ForkPreferences['forkSidebarPlacement']>
+  /** Extra Goal rounds granted to a new fork with an unfinished goal. */
+  readonly forkExtraGoalRounds?: Volatile<ForkPreferences['forkExtraGoalRounds']>
+}
+
+/** Profile preferences applied when a Session is forked. */
+export interface ForkPreferences {
+  /** Placement of a sidebar fork in manual lists. */
+  readonly forkSidebarPlacement: 'top' | 'below-source' | 'normal'
+  /** Additional Goal rounds, or zero to keep the inherited cap. */
+  readonly forkExtraGoalRounds: 0 | 32 | 64 | 96 | 128 | 256 | 512
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-api-session-controller -->

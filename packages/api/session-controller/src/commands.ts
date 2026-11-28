@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { Agent, ModelSelection as AgentModelSelection } from '@deepseek-ai/dsh-agent'
+import type {} from '@deepseek-ai/dsh-goal'
 import { AttachmentError } from '@deepseek-ai/dsh-attachment'
 import type {
   AttachmentAdmissionPart,
@@ -87,11 +88,13 @@ export class SessionCommandController {
    * @param ctx - Host context carrying Agent, model, attachment, title, and Workspace services.
    * @param agents - sole owner of create, resume, and Agent composition.
    * @param defaultCwd - project directory used when create names neither a Workspace nor a cwd.
+   * @param forkExtraGoalRounds - read the live Goal budget addition for a fork.
    */
   constructor(
     private readonly ctx: Context,
     private readonly agents: ApiSessionAgentController,
     private readonly defaultCwd: string,
+    private readonly forkExtraGoalRounds: () => number = () => 0,
   ) {}
 
   /**
@@ -211,6 +214,7 @@ export class SessionCommandController {
    * @returns the new Session identity.
    */
   async fork(request: SessionForkRequest): Promise<SessionForkValue> {
+    const extraGoalRounds = this.forkExtraGoalRounds()
     let atSeq: ReturnType<typeof SessionSeq> | undefined
     try {
       atSeq = request.atSeq === undefined ? undefined : SessionSeq(request.atSeq)
@@ -257,9 +261,10 @@ export class SessionCommandController {
     }
     const childId = brandString<SessionId>(`session-${randomUUID()}`)
     const composition = await this.agents.composeAgent(this.agents.presetForObservation(source))
+    let child: Agent
     try {
       const { provider, model } = this.ctx.agentDefaultModel.currentSelection()
-      await this.ctx.agents.create({
+      const handle = await this.ctx.agents.create({
         sessionId: childId,
         seed,
         inheritedEventCount: SessionLogOffset(boundary + 1),
@@ -273,6 +278,7 @@ export class SessionCommandController {
         agentOptions: { provider, model },
         setup: composition.setup,
       })
+      child = handle.agent
     } catch (error) {
       throw new RemoteError(
         'gateway/internal',
@@ -280,6 +286,7 @@ export class SessionCommandController {
         {},
       )
     }
+    if (extraGoalRounds > 0) this.extendForkGoal(child, extraGoalRounds)
     if (workspace !== undefined) {
       try {
         await workspace.attachSession(childId)
@@ -292,6 +299,19 @@ export class SessionCommandController {
       }
     }
     return { sessionId: childId }
+  }
+
+  private extendForkGoal(child: Agent, extraRounds: number): void {
+    const goals = this.ctx.get('goals')
+    if (goals === undefined) return
+    try {
+      const goal = goals.get(child)
+      if (goal === undefined || goal.phase === 'complete') return
+      const maxGoalRounds = Math.min(Number.MAX_SAFE_INTEGER, goal.maxGoalRounds + extraRounds)
+      if (maxGoalRounds > goal.maxGoalRounds) goals.edit(child, goal, { maxGoalRounds })
+    } catch (error: unknown) {
+      this.ctx.logger.warn('Could not extend the inherited Goal for fork %s: %s', child.id, String(error))
+    }
   }
 
   /**

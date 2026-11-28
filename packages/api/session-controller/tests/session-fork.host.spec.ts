@@ -5,6 +5,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import type { Agent, AgentHandle, CreateAgentOptions } from '@deepseek-ai/dsh-agent'
+import GoalService from '@deepseek-ai/dsh-goal'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
 import { MockAdapter, textResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
@@ -15,6 +16,7 @@ import { SessionPersistenceRevision, type SessionPersistenceSnapshot } from '@de
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import type { Workspace } from '@deepseek-ai/dsh-workspace'
+import SessionController from '../src/index.ts'
 import {
   createSessionTestRemote, installSessionReadTestServices, testSessionPersistence,
 } from './test-remote.ts'
@@ -97,6 +99,38 @@ const remote = async (ctx: Context) => await createSessionTestRemote(ctx, {
 })
 
 describe('sessions.fork', () => {
+  it.each([0, 96] as const)('adds %i rounds only to the Goal at the selected fork boundary', async (extraRounds) => {
+    const ctx = await composed()
+    onTestFinished(() => ctx.fiber.dispose())
+    await ctx.plugin(GoalService).await()
+    const source = await liveAgent(ctx, 'source-with-goal', 1)
+    const agent = ctx.agents.get(source.id)!
+    const created = ctx.goals.create(agent, { objective: 'Inherited objective', maxGoalRounds: 32 })
+    const paused = ctx.goals.pause(agent, created)
+    const boundary = source.snapshotEvents().at(-1)!.seq
+    ctx.goals.edit(agent, paused, { maxGoalRounds: 64 })
+
+    const proxy = await createSessionTestRemote(ctx, {
+      defaultModelSelection: () => ({ provider: 'default-provider', model: 'default-model' }),
+      cwd: '/tmp',
+      forkExtraGoalRounds: SessionController.Config({ forkExtraGoalRounds: extraRounds }).forkExtraGoalRounds,
+    })
+    const fork = await proxy.fork({ sessionId: source.id, atSeq: boundary })
+    expect(fork.ok).toBe(true)
+    if (!fork.ok) return
+    const child = ctx.agents.get(fork.value.sessionId)!
+    expect(ctx.goals.get(child)).toMatchObject({
+      objective: paused.objective, maxGoalRounds: 32 + extraRounds, phase: 'paused', activation: 'disarmed',
+    })
+    expect(ctx.goals.get(agent)?.maxGoalRounds).toBe(64)
+    expect(child.session.snapshotEvents().slice(0, child.session.inheritedEventCount))
+      .toEqual(source.snapshotEvents().slice(0, boundary + 1))
+  })
+
+  it('rejects an unlisted round increment in the profile configuration', () => {
+    expect(() => Reflect.apply(SessionController.Config, undefined, [{ forkExtraGoalRounds: 48 }])).toThrow()
+  })
+
   it.each([
     { allowMigration: undefined, status: 'current' },
     { allowMigration: false, status: 'current' },
