@@ -29,7 +29,7 @@ import { RowActionToast } from '../src/client/session-actions/RowActionToast.tsx
 import type { ArchiveToastInjected, ToastDisplayInjected } from '../src/client/contract/toast.ts'
 import { WorkspacePicker } from '../src/client/WorkspacePicker.tsx'
 import { FLAT_SESSION_ORDER_KEY } from '../src/client/stores.ts'
-import { UNGROUPED_KEY } from '../src/client/tree.ts'
+import { deriveGroups, reconcileManualOrder, UNGROUPED_KEY } from '../src/client/tree.ts'
 import { apply as hostApply } from '../src/index.ts'
 
 const sid = (id: string) => id as SessionId
@@ -686,6 +686,69 @@ describe('ui-workspace apply', () => {
     }
     await browser.unarchiveSession('session' as never)
     expect(unarchiveSession).toHaveBeenCalledWith('session')
+  })
+
+  it.each(['grouped', 'ungrouped', 'subagent'] as const)(
+    'puts a sidebar fork of a %s source after pins in manual order before rename finishes',
+    async (kind) => {
+      const b = await bench()
+      const grouped = kind !== 'ungrouped'
+      const group = grouped ? 'alpha' : UNGROUPED_KEY
+      const source = kind === 'subagent' ? 'parent' : 'source'
+      const order = ['pinned', 'older', source]
+      const rowState = { pinnedSessionIds: [sid('pinned')], archivedSessionIds: [], archivedFilter: 'default' as const }
+      const hostGroups = grouped ? [workspace(group, order)] : []
+      b.setWorkspaces(workspaceState(hostGroups, [], rowState.pinnedSessionIds))
+      const sessions = [summary('pinned', 3), summary('older', 2), summary(source, 1)]
+      if (kind === 'subagent') sessions.push({ ...summary('source', 1), origin: 'subagent', parentId: sid('parent') })
+      b.setSessions(sessionState(sessions))
+      declare(b.slots, 'sidebar.workspaces', 'shell.overlay')
+      await b.ctx.plugin({ inject: [...inject], apply }).await()
+      const view = viewInstance(b.slots)
+      b.ctx.uiWorkspace.openSession(sid(source))
+      await settled()
+      b.retain.mockClear()
+      b.selectPanel.mockClear()
+      view.actions.setOrderBy('manual', { [group]: order, [FLAT_SESSION_ORDER_KEY]: order })
+      const rename = Promise.withResolvers<SessionId>()
+      b.fork.mockImplementationOnce(({ onCreated }) => {
+        onCreated?.(sid('forked'))
+        return rename.promise
+      })
+      const fork = vi.spyOn(b.ctx.uiWorkspace, 'forkSession')
+      sessionMenuActions(b.ctx).forkSession(sid('source'))
+      const saved = view.getSnapshot().sessionOrderByAccount
+      expect(saved[group]).toEqual(['forked', ...order])
+      expect(saved[FLAT_SESSION_ORDER_KEY]).toEqual(['forked', ...order])
+
+      const list = sessionState([...sessions, summary('forked', 4)])
+      const memberIds = [...order, 'forked'].map(sid)
+      const manualOrder = reconcileManualOrder(memberIds, saved[group], list.byId, rowState)
+      const rendered = deriveGroups(list, grouped ? [workspace(group, manualOrder)] : [], rowState, new Map(), {
+        expandedGroups: [group],
+        ungroupedOrder: manualOrder,
+      })
+      expect(rendered[0]?.sessions.map(session => session.id)).toEqual(['pinned', 'forked', 'older', source])
+
+      rename.resolve(sid('forked'))
+      await fork.mock.results[0]!.value
+      expect(b.retain).not.toHaveBeenCalled()
+      expect(b.selectPanel).not.toHaveBeenCalled()
+    },
+  )
+
+  it('does not create a manual order when the sidebar fork runs in recently updated mode', async () => {
+    const b = await bench()
+    declare(b.slots, 'sidebar.workspaces', 'shell.overlay')
+    await b.ctx.plugin({ inject: [...inject], apply }).await()
+    const view = viewInstance(b.slots)
+    b.fork.mockImplementationOnce(async ({ onCreated }) => {
+      onCreated?.(sid('forked'))
+      return sid('forked')
+    })
+    sessionMenuActions(b.ctx).forkSession(sid('source'))
+    await settled()
+    expect(view.getSnapshot()).toMatchObject({ orderBy: 'updated', sessionOrderByAccount: {} })
   })
 
   it.each(['absent', 'cold', 'loading', 'error', 'closed'] as const)(

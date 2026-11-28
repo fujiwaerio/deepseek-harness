@@ -65,6 +65,7 @@ type WorkspaceViewActions = {
     accountKeys: readonly string[],
     source: SessionOrderSource,
   ) => void
+  prependForkSession: (draft: WorkspaceViewState, sessionId: SessionId, accountKeys: readonly string[]) => void
   setArchivedFilter: (draft: WorkspaceViewState, filter: ArchivedFilter) => void
 }
 
@@ -123,6 +124,13 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
           const order = reconcileManualOrder(members, d.sessionOrderByAccount[key], source.summaries, source.rowState)
           return [key, selected.has(key) ? [sessionId, ...order.filter(id => id !== sessionId)] : order]
         }))
+      },
+      prependForkSession: (d, sessionId, accountKeys) => {
+        if (d.orderBy !== 'manual') return
+        for (const key of accountKeys) {
+          const saved = d.sessionOrderByAccount[key] ?? []
+          d.sessionOrderByAccount[key] = [sessionId, ...saved.filter(id => id !== sessionId)]
+        }
       },
       setArchivedFilter: (d, filter: ArchivedFilter) => { d.archivedFilter = filter },
     },

@@ -31,6 +31,35 @@ export function owningGroupKey(
     ?.workspaceId as string | undefined) ?? UNGROUPED_KEY
 }
 
+/**
+ * Reserve the child's manual position while the workspace feed catches up to
+ * the fork response. The Host uses the source's nearest owning ancestor for subagents.
+ * @param workspaces - latest workspace membership.
+ * @param summaries - latest Session summaries, including known ancestry.
+ * @param sourceId - the Session that was forked.
+ * @param childId - the new Session.
+ * @returns the child's group, or the possible groups until its membership arrives.
+ */
+export function forkGroupKeys(
+  workspaces: readonly WorkspaceView[],
+  summaries: SessionListState['byId'],
+  sourceId: SessionId,
+  childId: SessionId,
+): readonly string[] {
+  const childGroup = owningGroupKey(workspaces, childId)
+  if (childGroup !== UNGROUPED_KEY) return [childGroup]
+
+  const seen = new Set<SessionId>()
+  for (let id: SessionId | undefined = sourceId; id !== undefined && !seen.has(id);) {
+    const group = owningGroupKey(workspaces, id)
+    if (group !== UNGROUPED_KEY) return [group, UNGROUPED_KEY]
+    seen.add(id)
+    const source: SessionSummary | undefined = summaries[id]
+    id = source?.origin === 'subagent' ? source.parentId : undefined
+  }
+  return [UNGROUPED_KEY]
+}
+
 /** Pending interaction kinds with dedicated Workspace-row presentation. */
 export type SessionPendingInteractionStatus = 'approval' | 'plan-review' | 'question'
 type SessionStatuses = SessionStatusSnapshot

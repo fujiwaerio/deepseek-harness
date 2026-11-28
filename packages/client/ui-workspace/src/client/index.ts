@@ -47,7 +47,8 @@ import {
 } from './contract/slots.ts'
 import { createWorkspaceShortcutControls, installWorkspaceShortcuts } from './shortcuts.ts'
 import { UiWorkspaceService } from './navigation.ts'
-import { createWorkspaceViewStore } from './stores.ts'
+import { createWorkspaceViewStore, FLAT_SESSION_ORDER_KEY } from './stores.ts'
+import { forkGroupKeys } from './tree.ts'
 import { WorkspaceBrowser } from './rows/WorkspaceBrowser.tsx'
 import { ArchiveSessionRowButton, SessionArchiveConfirmDialog } from './session-actions/ArchiveSession.tsx'
 import { derive } from './session-actions/derived.ts'
@@ -225,6 +226,8 @@ export function apply(ctx: Context): void {
   const forkInjected = (): ForkSessionInjected => ({
     forkSession: (sessionId) => {
       uiWorkspace.forkSession(sessionId, (childId) => {
+        const groups = forkGroupKeys(workspaces.list.getSnapshot().items, sessions.list.getSnapshot().byId, sessionId, childId)
+        viewInstance.actions.prependForkSession(childId, [...groups, FLAT_SESSION_ORDER_KEY])
         ctx.get('productAnalytics')?.track('branch_session_click', { session_id: childId, parent_session_id: sessionId, click_position: 'sidebar' })
       }, { allowMigration: false }).catch((error: unknown) => {
         if (error instanceof Error && error.name === 'SessionForkError'
